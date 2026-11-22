@@ -125,6 +125,12 @@ self_test() {
   run_case multiedit_denied deny MultiEdit file_path "id_rsa"
 
   run_case safe_file_allowed allow Read file_path "README.md"
+  # Kimi Code schema: Read/Edit carry the target in "path", not "file_path"
+  # (regression guard for the dual-schema field selection above)
+  run_case kimi_read_path_allowed allow Read path "README.md"
+  run_case kimi_edit_path_denied deny Edit path ".env"
+  # present-but-wrong-typed field must still fail closed
+  run_case kimi_read_path_num_fails_closed "error(rc=2)" Read path "123" 1 num
   # Template-exception short-circuit (lines 94-99) runs BEFORE the pattern
   # match — a *.example copy of a secret filename must still be readable.
   run_case template_exception_allowed allow Read file_path "secrets.yaml.example"
@@ -158,8 +164,21 @@ printf '%s' "$input" | "$SECRET_BYPASS_JQ" -e '
 
 tool_name=$(printf '%s' "$input" | "$SECRET_BYPASS_JQ" -r '.tool_name')
 SESSION_ID=$(printf '%s' "$input" | "$SECRET_BYPASS_JQ" -r '.session_id')
+# Claude Code names the target field file_path; Kimi Code (and other agents
+# reusing this settings file) pass their own schema where Read/Edit use
+# "path" (found 22.11.2026: every Kimi Read/Edit failed input validation
+# while Grep kept working, because Grep's field "path" was already accepted).
+# A present-but-wrong-typed field still fails closed.
 case "$tool_name" in
-  Read|Edit|MultiEdit) fp_field='.tool_input.file_path' ;;
+  Read|Edit|MultiEdit)
+    fp_field=$(printf '%s' "$input" | "$SECRET_BYPASS_JQ" -r '
+      if (.tool_input|has("file_path")) then
+        (if (.tool_input.file_path|type)=="string" then ".tool_input.file_path" else empty end)
+      elif (.tool_input|has("path")) then
+        (if (.tool_input.path|type)=="string" then ".tool_input.path" else empty end)
+      else empty end') || security_failure
+    [ -n "$fp_field" ] || security_failure
+    ;;
   Grep) fp_field='.tool_input.path' ;;
   *) security_failure ;;
 esac
