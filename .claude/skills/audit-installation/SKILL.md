@@ -1,8 +1,8 @@
 ---
 name: audit-installation
-description: Аудит пользовательской инсталляции IWE. Запускает scripts/iwe-audit.sh + MCP healthcheck + smoke-test ритуала через sentinel-механику (контракт dry-run-contract.md), передаёт отчёт subagent'у в роли VR.R.002 Аудитор (context isolation) → verdict ✅/⚠️/❌ по 6 компонентам (Inventory, L1 drift, {{GOVERNANCE_REPO}}, L3 customizations, MCP, ритуал). Используй после restore из бэкапа, после update.sh, или при еженедельной сверке.
+description: Аудит пользовательской инсталляции IWE. Запускает scripts/iwe-audit.sh + MCP healthcheck + smoke-test ритуала через sentinel-механику (контракт dry-run-contract.md), передаёт отчёт subagent'у в роли VR.R.002 Аудитор (context isolation) → verdict ✅/⚠️/❌ по 6 компонентам (Inventory, L1 drift, репозиторий стратегии, L3 customizations, MCP, ритуал). Используй после restore из бэкапа, после update.sh, или при еженедельной сверке.
 argument-hint: "[--skip-mcp] [--critical]"
-version: 1.0.0
+version: 1.0.1
 layer: L1
 status: active
 browser_safe: false
@@ -17,6 +17,8 @@ interaction: multi-step
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл; WP Gate применим только при создании нового РП, не для операционных вызовов"
+audience: user
+runs_on: [claude, kimi]
 ---
 
 # Аудит инсталляции IWE
@@ -29,14 +31,14 @@ gates_rationale: "операционный скилл; WP Gate применим 
 
 ## When to use
 
-Аудит пользовательской инсталляции IWE. Запускает scripts/iwe-audit.sh + MCP healthcheck + smoke-test ритуала через sentinel-механику (контракт dry-run-contract.md), передаёт отчёт subagent'у в роли VR.R.002 Аудитор (context isolation) → verdict ✅/⚠️/❌ по 6 компонентам (Inventory, L1 drift, {{GOVERNANCE_REPO}}, L3 customizations, MCP, ритуал). Используй после restore из бэкапа, после update.sh, или при еженедельной сверке.
+Аудит пользовательской инсталляции IWE. Запускает scripts/iwe-audit.sh + MCP healthcheck + smoke-test ритуала через sentinel-механику (контракт dry-run-contract.md), передаёт отчёт subagent'у в роли VR.R.002 Аудитор (context isolation) → verdict ✅/⚠️/❌ по 6 компонентам (Inventory, L1 drift, репозиторий стратегии, L3 customizations, MCP, ритуал). Используй после restore из бэкапа, после update.sh, или при еженедельной сверке.
 
 ## Обещание
 
 За ≤5 минут — markdown-отчёт ✅/⚠️/❌ по 6 компонентам инсталляции:
 1. **Inventory** — все ли критичные L1-файлы (CLAUDE.md, скиллы, протоколы) на месте
 2. **L1 drift** — расхождения с FMT-exocortex-template
-3. **{{GOVERNANCE_REPO}}** — git status + diff с FMT-strategy-template
+3. **Репозиторий стратегии** — git status + diff с FMT-strategy-template
 4. **L3 customizations** — extensions/, отличия params.yaml от skeleton, AUTHOR-ONLY зоны
 5. **MCP healthcheck** — 4 tools отвечают (с уважением к подписочному гейтингу DP.SC.112)
 6. **Ритуал smoke-test** — `/run-protocol close day` запускается под sentinel-защитой, доходит до write-шагов (см. `memory/dry-run-contract.md`)
@@ -82,7 +84,7 @@ bash "$AUDIT_SCRIPT" $([ "${ARGUMENTS:-}" = "--critical" ] && echo "--critical")
 - 1 → warnings (отметить, продолжать)
 - 2 → critical gaps в bash-проверках (отметить, продолжать — Аудитор оценит совокупно с MCP)
 
-Скрипт покрывает разделы 1-3 отчёта (Inventory, L1 drift, {{GOVERNANCE_REPO}}).
+Скрипт покрывает разделы 1-3 отчёта (Inventory, L1 drift, репозиторий стратегии).
 
 ## Шаг 2. MCP healthcheck (если не `--skip-mcp`)
 
@@ -132,6 +134,7 @@ Coverage: N/5
    ```
    `$IWE_SCRIPTS` в неинтерактивном вызове не задана (#688), поэтому команда сначала подключает `.iwe-paths` стандартной цепочкой — той же, что в `/day-close`; под активной репетицией гейт пропускает именно эту форму, а `. <произвольный путь>` блокирует (issue #1439). Цепочку не сокращать и не менять.
    Третий аргумент `hold` (issue #1435): Stop-хук не завершит репетицию, даже если подагент уйдёт в фон и ход закончится раньше него — завершает только шаг 4; ограничитель — TTL флага. Helper печатает `gate_id=`, `owner_token=`, `owner_session_id=`. **Запомни все три значения из вывода tool-call'а** — shell-переменные между твоими Bash-вызовами не живут (Codex r2), а token хранить в файле нельзя (его прочитает репетиция). Активная чужая репетиция → helper завершится ошибкой с её gate_id.
+   **Helper отказал со ссылкой на issue #1124** (агент не Claude Code: Kimi Code, Codex и другие — проверку записи `dry-run-gate.sh` у них подтвердить нельзя) → репетиция не создана; шаги 2–4 этого раздела пропусти, секция 6 отчёта — «⏸️ Smoke-test пропущен: репетиция подтверждённо защищена только в Claude Code (issue #1124)» и под ней дословно первая строка ошибки helper'а (по ней видно, если отказ случился в Claude Code по ошибке окружения). Это не ❌ и не повод ставить итоговый вердикт хуже: установка не проверялась, а не сломана. Остальные шаги аудита выполняй как обычно.
 2. **Запустить subagent** через Agent tool (subagent_type=general-purpose, модель Sonnet) в переднем плане — не фоновым запуском, — с промптом:
 
    ```
@@ -165,6 +168,7 @@ Coverage: N/5
    - Block на шаге 1-2 → ❌ (ритуал ломается рано — нет source-файла, MCP отвалился)
    - Все шаги без block → ⚠️ (подозрительно — ритуал должен иметь write-шаги)
    - Hook-error → ❌ (инфраструктура поломана)
+   - Репетиция не создана из-за отказа helper'а по issue #1124 (не Claude Code) → ⏸️ (не проверялось, не считать failure)
    ```
 
 ### Защита от sticky-sentinel
@@ -179,6 +183,8 @@ Coverage: N/5
 [bash_report — секции 1-3]
 
 [mcp_section — секция 4]
+
+[smoke_section — секция 6, шаг 2.5]
 
 ---
 [передаётся Аудитору на шаг 4]
@@ -199,11 +205,12 @@ Coverage: N/5
 Ты исполняешь роль VR.R.002 Аудитор (PACK-verification). Твоя задача — прочитать markdown-отчёт по аудиту инсталляции IWE и вынести verdict.
 
 Эталон:
-- VR.SC.005 (Service Clause): инсталляция должна иметь все критические L1-файлы, ритуалы должны загружаться, MCP должен отвечать, {{GOVERNANCE_REPO}} — быть git-репо.
+- VR.SC.005 (Service Clause): инсталляция должна иметь все критические L1-файлы, ритуалы должны загружаться, MCP должен отвечать, репозиторий стратегии — быть git-репо.
 - Gate-критерии (из WP-265 §Gate-критерии):
   - ✅ — 0 critical gaps, ≤2 warnings
   - ⚠️ — 1+ warning или ≥3 minor gaps; работоспособно
   - ❌ — ≥1 critical: L1 broken (>5 файлов drift), ритуал падает, MCP <2/4 отвечают
+  - ⏸️ у пункта отчёта = не проверялось (подписка не дала доступ, репетиция недоступна вне Claude Code): не gap и не warning, вердикт из-за него не ухудшай; в сводке компонента так и напиши «⏸️ не проверялось»
 
 Принцип context isolation (VR.SOTA.002): не используй знания о том, как создавалась инсталляция. Оценивай ТОЛЬКО по отчёту.
 
@@ -216,9 +223,9 @@ Coverage: N/5
 
 **Сводка по компонентам:**
 - L1 (платформа): ✅/⚠️/❌ — короткое объяснение
-- Ритуалы: ✅/⚠️/❌ — ...
-- MCP: ✅/⚠️/❌ — ...
-- {{GOVERNANCE_REPO}}: ✅/⚠️/❌ — ...
+- Ритуалы: ✅/⚠️/❌/⏸️ — ...
+- MCP: ✅/⚠️/❌/⏸️ — ...
+- репозиторий стратегии: ✅/⚠️/❌ — ...
 
 **Критичные gaps (если есть):**
 - [список с указанием файла/компонента]
@@ -255,7 +262,7 @@ Coverage: N/5
 ## Ограничения текущей реализации
 
 - **Smoke-test покрывает один ритуал** (`/run-protocol close day`). Расширение на week-close / month-close — мини-РП, копия шага 2.5 с другими subcommand'ами.
-- **{{GOVERNANCE_REPO}} diff** — работает только если существует `FMT-strategy-template/` (или `templates/strategy-skeleton/`). Если нет — секция пометится «N/A».
+- **Diff репозитория стратегии** — работает только если существует `FMT-strategy-template/` (или `templates/strategy-skeleton/`). Если нет — секция пометится «N/A».
 - **MCP healthcheck** — зависит от текущих доступных tools. Если набор изменится, обновить шаг 2.
 - **Sentinel sticky-state** — защита: TTL 10 мин в хуке + Stop-cleanup. Edge case: если хук изменён и не читает sentinel → блокировки не будет (fail-open). Защита: периодический re-test `/audit-installation` ловит регрессию.
 

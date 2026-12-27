@@ -2,7 +2,7 @@
 name: week-close
 description: "Протокол закрытия недели (Week Close). Ретро 7 дней + carry-over в новую неделю + платформенные шаги (бэкап, dirty repos)."
 argument-hint: ""
-version: 1.2.0
+version: 1.3.1
 layer: L1
 status: active
 browser_safe: false
@@ -17,6 +17,8 @@ interaction: multi-step
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл; WP Gate применим только при создании нового РП, не для операционных вызовов"
+audience: user
+runs_on: [claude, kimi]
 ---
 
 # Week Close (протокол закрытия недели)
@@ -43,9 +45,9 @@ Week Close = протокол. Блокирующее требование — �
 ### 0а. Session-guard: привязка к РП-1 (S-68 — каждый коммит обязан нести реальный РП)
 Week Close сам по себе не рабочий продукт (см. `gates_rationale` выше — исключение из WP Gate уже заявлено для этого скилла), но `session-open-gate.sh` (отдельный, более узкий гейт именно на `git commit`/`push`, S-68) исключения не делает — финальный коммит протокола без привязки к `--wp` будет отклонён. Если сессия уже привязана к другому РП, вторая привязка не нужна:
 ```bash
-HARNESS_ID="${CLAUDE_CODE_SESSION_ID:-}"
+HARNESS_ID=$(bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" whoami --field harness 2>/dev/null) || HARNESS_ID="${CLAUDE_CODE_SESSION_ID:-}"
 SESSION_DIR="${IWE_ROOT:-$HOME/IWE}/.iwe-runtime/sessions"
-AGENT="${IWE_AGENT:-claude-code}"
+AGENT=$(bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" whoami --field agent 2>/dev/null) && [ -n "$AGENT" ] || AGENT="${IWE_AGENT:-claude-code}"
 ALREADY_BOUND=0
 if [ -n "$HARNESS_ID" ]; then
   while IFS= read -r sem; do
@@ -63,20 +65,27 @@ fi
 
 Сформировать JSON стандартной библиотекой Python (`json.dumps`, без ручной подстановки ответа в код или JSON-строку) с полями `subtype: preclose_retro`, `retro_worked` и `retro_failed`. После ответа пилота записать событие:
 
+Журнал пишется в ту копию governance-репо, из которой шаг 11 делает коммит (`WC_REPO`; по умолчанию основная копия, а если сессия работает в изолированной копии — её путь). Путь по умолчанию в `ledger-append.sh` указывает на основную копию, поэтому `IWE_LEDGER_DIR` задаётся явно (issue #1550):
+
 ```bash
 WEEK=$(date +%Y-W%V)
+WC_REPO="${WC_REPO:-${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}}"
+export IWE_LEDGER_DIR="$WC_REPO/machine/ledger"
 bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/ledger-append.sh" week "$WEEK" pilot_answer "$RETRO_JSON" week-close
+LEDGER_WEEK_REL="machine/ledger/$(. "${IWE_SCRIPTS:-$HOME/IWE/scripts}/lib/ledger-path.sh" && ledger_path_rel week "$WEEK")"
 ```
 
-`RETRO_JSON` — сформированный выше JSON с ответами; не вызывать запись до получения ответа. Отказ записи останавливает Week Close, а не превращается в завершённую рефлексию. Проверить в недельном ledger, что событие `pilot_answer/preclose_retro` действительно записано, затем отметить шаг выполненным в списке шагов.
+`RETRO_JSON` — сформированный выше JSON с ответами; не вызывать запись до получения ответа. Отказ записи останавливает Week Close, а не превращается в завершённую рефлексию. Проверить в недельном ledger (`$WC_REPO/$LEDGER_WEEK_REL`), что событие `pilot_answer/preclose_retro` действительно записано.
+
+**Шаг 0б здесь ещё не выполнен** — он выполнен только после шага 11, когда файл журнала вошёл в коммит закрытия недели и этот коммит опубликован. Строка `PUBLISH_TRIGGER_FAIL` после записи на обычной установке ожидаема: службы-отправщика журнала (`ledger-publish.service`) в поставке шаблона нет, её вызов из `scripts/lib/ledger-publish-kick.sh` срабатывает только там, где служба установлена отдельно. Сохранение журнала делает шаг 11, не служба.
 
 ### 1. Сбор данных за 7 дней
 
 **Коммиты:**
 ```bash
-for repo in $(ls {{WORKSPACE_DIR}}/); do
-  if [ -d {{WORKSPACE_DIR}}/$repo/.git ]; then
-    commits=$(git -C {{WORKSPACE_DIR}}/$repo log --since="last monday 00:00" --until="today 00:00" --oneline --no-merges 2>/dev/null)
+for repo in $(ls ${IWE_WORKSPACE:-$HOME/IWE}/); do
+  if [ -d ${IWE_WORKSPACE:-$HOME/IWE}/$repo/.git ]; then
+    commits=$(git -C ${IWE_WORKSPACE:-$HOME/IWE}/$repo log --since="last monday 00:00" --until="today 00:00" --oneline --no-merges 2>/dev/null)
     [ -n "$commits" ] && echo "=== $repo ===" && echo "$commits"
   fi
 done
@@ -84,7 +93,7 @@ done
 
 **Календарь недели:**
 ```bash
-bash {{WORKSPACE_DIR}}/scripts/server-calendar.sh --week $(date -v-mon +%Y-%m-%d 2>/dev/null || date -d "last monday" +%Y-%m-%d)
+bash ${IWE_WORKSPACE:-$HOME/IWE}/scripts/server-calendar.sh --week $(date -v-mon +%Y-%m-%d 2>/dev/null || date -d "last monday" +%Y-%m-%d)
 ```
 Сверить запланированные встречи/задачи с фактом: что состоялось, что перенеслось, что отменилось. Для задач с отчётами (🔧 backup stress-test и т.п.) — проверить наличие артефакта.
 
@@ -122,7 +131,7 @@ bash {{WORKSPACE_DIR}}/scripts/server-calendar.sh --week $(date -v-mon +%Y-%m-%d
 bash ${IWE_SCRIPTS}/pending-phases-sweep.sh
 ```
 
-Скрипт обходит все `{{WORKSPACE_DIR}}/{{GOVERNANCE_REPO}}/inbox/WP-*.md` со `status: in_progress` (или без явного status), извлекает строки Ф-таблицы со статусом `⏳ pending` / `pending`, выводит сводку формата:
+Скрипт обходит все `${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/inbox/WP-*.md` со `status: in_progress` (или без явного status), извлекает строки Ф-таблицы со статусом `⏳ pending` / `pending`, выводит сводку формата:
 
 ```
 WP-NNN: pending-фазы (M):
@@ -132,7 +141,7 @@ WP-NNN: pending-фазы (M):
 
 Для каждой pending-фазы решить: **(a)** делать на этой неделе → добавить в W{N+1} как явный пункт; **(b)** переоценить (блокер? устарела?); **(c)** оставить как есть (если ожидание внешнего события — записать ожидаемый триггер).
 
-Если скрипта нет — fallback: `grep -l "status: in_progress" {{WORKSPACE_DIR}}/{{GOVERNANCE_REPO}}/inbox/WP-*.md` → для каждого `grep -E "⏳.*pending|Ф[0-9]+.*pending"`.
+Если скрипта нет — fallback: `grep -l "status: in_progress" ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/inbox/WP-*.md` → для каждого `grep -E "⏳.*pending|Ф[0-9]+.*pending"`.
 
 ### 6. Captures и уроки
 
@@ -143,7 +152,7 @@ WP-NNN: pending-фазы (M):
 
 ### 6a. Сверка журнала гипотез (LPF, WP-496)
 
-> Регламент: `memory/lpf-hypothesis-log.md`. Журнал: `{{GOVERNANCE_REPO}}/current/hypotheses-log.md`.
+> Регламент: `memory/lpf-hypothesis-log.md`. Журнал: `${IWE_GOVERNANCE_REPO:-DS-strategy}/current/hypotheses-log.md`.
 
 1. Прочитать `hypotheses-log.md` — отфильтровать записи со статусом «на сверке» И датой сверки ≤ сегодня. Записи со статусом «черновик» (не подтверждённые пилотом Note-Review) — пропустить, они не в цикле сверки.
 2. Для каждой найденной записи: сверить критерий фальсификации с доступной фактурой (коммиты недели, `domain_event`, инфраструктурные логи, факты из ретро §3-4 этого протокола).
@@ -204,6 +213,18 @@ ${IWE_SCRIPTS}/check-dirty-repos.sh
 
 Если есть грязные репо → закоммитить и запушить ДО завершения Week Close.
 
+#### 7c-bis. Забытые наработки вне текущей ветки
+
+```bash
+${IWE_SCRIPTS}/check-repo-residue.sh
+```
+
+Дополняет 7c, не заменяет: 7c видит незакоммиченное и незапушенное в текущей ветке, эта проверка — то, что исчезнет вместе с рабочей копией: отложенные правки (stash), ветки с коммитами, которых нет на сервере, дампы и файлы доступа вне git (в том числе внутри неотслеживаемых и игнорируемых папок; папки зависимостей вроде `node_modules` и `.venv` обычный прогон пропускает, `--deep` проверяет и их). Плюс две проверки по всей машине: **вторая рабочая копия** того же репозитория и **просроченный архив** (истёк срок в `RETENTION.yaml` папки бэкапов, по умолчанию `~/backups`, другая папка — переменная `REPO_RESIDUE_BACKUPS`). Печатаются только класс находки и путь, содержимое файлов не читается. Код 0 — ничего нового, код 2 — есть находки.
+
+1. Находки записать в WeekReport отдельным разделом «Забытые наработки» (репо, класс, что найдено). Первый запуск на давно работающей установке может дать десятки находок — это накопленное за всё время, не сбой; разбирать можно по частям, неразобранное вернётся через неделю.
+2. По каждой находке пользователь решает: сохранить наработку (закоммитить, опубликовать ветку, перенести файл) — или принять находку. Принять = строка в `${IWE_GOVERNANCE_REPO:-DS-strategy}/machine/repo-residue-accepted.tsv`: `репо<TAB>класс<TAB>что<TAB>причина<TAB>ГГГГ-ММ-ДД`. «Что» — какая именно находка принята: её ключ, точный виден в поле item вывода --json (имя ветки, путь файла, id отложенной правки, адрес с копиями, имя архива), `-` у находки, которая у репо бывает одна. Строка скрывает только эту находку: новая ветка или новый файл того же класса покажутся; `*` осознанно скрывает весь класс в репо — только по прямой просьбе пользователя. Последняя колонка — срок повторного решения; после него находка вернётся с пометкой «просрочено». Строки старого формата (четыре колонки, без «что») ничего не скрывают и поднимаются с пометкой «старый-формат» — спросить пользователя, что именно было принято, и дописать третью колонку. Строку дописывает агент только со слов пользователя — с причиной и сроком. Файла нет (установка старше этой версии) → создать его с шапкой из `seed/strategy/machine/repo-residue-accepted.tsv` шаблона.
+3. **Ничего не удалять автоматически** — ни stash, ни ветки, ни файлы, ни копии. Удаление — только отдельным явным решением пользователя по конкретной находке; перед удалением рабочей копии — прогон с `--deep` (добавляет поиск оторванных коммитов, которые не попадают ни в бэкап, ни в зеркало).
+
 #### 7d. Memory Validate (T22b, WP-217 Ф10.2)
 
 ```bash
@@ -220,7 +241,7 @@ bash ${IWE_SCRIPTS}/memory-bleed.sh
 ```bash
 IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
 MEMORY_DIR="$IWE_ROOT/memory"
-echo "=== distinctions.md ===" && wc -l {{WORKSPACE_DIR}}/.claude/rules/distinctions.md
+echo "=== distinctions.md ===" && wc -l ${IWE_WORKSPACE:-$HOME/IWE}/.claude/rules/distinctions.md
 echo "=== MEMORY.md ===" && wc -l "$MEMORY_DIR/MEMORY.md"
 echo "=== memory/ файлы (mtime >14д) ===" && find "$MEMORY_DIR" -name "*.md" -mtime +14 -not -name "MEMORY.md" -not -path "*/archive/*" | sort
 ```
@@ -292,11 +313,14 @@ fi
 ### 11. Закоммитить governance-репо
 
 ```bash
-(cd {{WORKSPACE_DIR}}/{{GOVERNANCE_REPO}}
+WEEK=$(date +%Y-W%V)  # shell variables of step 0б do not survive between calls: recompute
+WC_REPO="${WC_REPO:-${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}}"
+LEDGER_WEEK_REL="machine/ledger/$(. "${IWE_SCRIPTS:-$HOME/IWE/scripts}/lib/ledger-path.sh" && ledger_path_rel week "$WEEK")"
+(cd "$WC_REPO"
 git status --short
 # НЕ git add -A/git add ./git add -u — AGENTS.md CRITICAL (может захватить работу других агентов)
 # Стейджить ТОЛЬКО файлы, изменённые в шагах 1-10 (в массив для pathspec):
-WC_FILES=(<каждый файл явным путём: WeekPlan, WeekReport, WP-REGISTRY, inbox/WP-*.md и т.д.>)
+WC_FILES=(<каждый файл явным путём: WeekPlan, WeekReport, WP-REGISTRY, inbox/WP-*.md и т.д.> "$LEDGER_WEEK_REL")
 git add "${WC_FILES[@]}"
 git diff --cached --name-only  # проверить scope — только week-close файлы
 # pathspec после `--`: commit ТОЛЬКО свои файлы, не подметаем чужой индекс
@@ -304,6 +328,28 @@ git commit -m "week-close: W{N} итоги q:{score}" -- "${WC_FILES[@]}"
 git push
 )
 ```
+
+Команды выше выполняются в `$WC_REPO` (та же копия, что в шаге 0б). Если правки идут через изолированную копию и публикацию (`ds-publish.sh`), файл журнала публикуется вместе с остальными файлами закрытия тем же вызовом.
+
+**Проверка шага 0б (issue #1550).** После публикации:
+
+```bash
+# issue #1705: the branch is the remote default (origin/HEAD), "main" only when that
+# symref is missing - the same rule as #1209 (a governance repo whose branch is master
+# has no remote branch named main, and the check always answered "not saved").
+DEFAULT_BRANCH="$(git -C "$WC_REPO" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#^refs/remotes/origin/##' || true)"
+DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+git -C "$WC_REPO" fetch -q origin "$DEFAULT_BRANCH"
+# Saved = the file in the working copy is byte-identical to the one on origin/<default branch>.
+# A ledger published earlier this week and appended again since does not count.
+if git -C "$WC_REPO" show "origin/$DEFAULT_BRANCH:$LEDGER_WEEK_REL" 2>/dev/null | cmp -s - "$WC_REPO/$LEDGER_WEEK_REL"; then
+  echo "0б: журнал недели сохранён ($(git -C "$WC_REPO" log -1 --format=%h "origin/$DEFAULT_BRANCH" -- "$LEDGER_WEEK_REL"))"
+else
+  echo "0б: ЖУРНАЛ НЕДЕЛИ НЕ СОХРАНЁН: $WC_REPO/$LEDGER_WEEK_REL"
+fi
+```
+
+Только при первом исходе отметить шаг 0б выполненным. При втором шаг 0б остаётся невыполненным, а итоговая сводка закрытия недели прямо говорит пилоту, что журнал ретро не сохранён, и печатает полный путь файла — его можно сохранить отдельным коммитом. Проверка сравнивает файл в рабочей копии с версией на основной ветке сервера (`origin/HEAD`; запасной вариант — `main`, обращение #1705: у репозитория управления с веткой `master` проверка всегда отвечала «не сохранён»): перестроенная при публикации история (rebase) засчитывается, а журнал, опубликованный раньше на этой неделе и дописанный после, — нет.
 
 ### 12. Верификация (Haiku R23)
 
@@ -327,6 +373,7 @@ git push
 - [ ] Проверка бэкапов (iwe-backup-check.sh) выполнена
 - [ ] Бэкап в архив выполнен (если задана цель: iCloud Drive на macOS или `backup_dir`)
 - [ ] Dirty repos: 0 (или явно проигнорированы)
+- [ ] Забытые наработки (`check-repo-residue.sh`): находки в WeekReport, по каждой — действие или принятие с причиной и сроком; ничего не удалено без явного решения
 - [ ] ТО памяти: distinctions.md/MEMORY.md/memory/*.md проверены, флаги зафиксированы (или «норма»)
 - [ ] Итоги W{N} записаны в WeekPlan
 - [ ] Extensions `.after.md` выполнены (если есть)
@@ -335,7 +382,8 @@ git push
 - [ ] Governance-репо закоммичено
 - [ ] Peer-сессии недели: WP Gate проверен (только сессии с 2026-06-09):
   ```bash
-  find ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/sessions -type f -name "peer-prompt.md" \
+  # #1773: new sessions live in MC-sessions when it exists, older ones in the governance repo.
+  find ${IWE_WORKSPACE:-$HOME/IWE}/MC-sessions ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/sessions -type f -name "peer-prompt.md" 2>/dev/null \
     | awk -F/ '{d=$(NF-1); match(d,/^[0-9]{4}-[0-9]{2}-[0-9]{2}/); print substr(d,RSTART,RLENGTH) " " $0}' \
     | awk '$1 >= "2026-06-09" {print $2}' \
     | xargs -I{} sh -c 'grep -q "Открытие (WP Gate)" "{}" || echo "WP-GATE-MISS: {}"'
